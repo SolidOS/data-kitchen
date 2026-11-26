@@ -1750,3 +1750,51 @@ worker replays the response headers it cached at install time, which made a CSP
 fix invisible to any browser that had it. solid-activitypub replaced that worker
 with a self-removing kill-switch; if a vendored client ever lands in dk again,
 check for one.
+
+The pod still holds `plugins/fediverse.ttl`, `plugins/phanpy.ttl` and a
+`:Fediverse` node in its main menu. `npm run pull-defaults` copies them into
+the repo and the catalog; discard them (restore the two `ui-data` files, delete
+the two manifests) before building a release.
+
+## Assorted 2026-11-25 facts
+
+- **The pod server stays on `@solid/pivot` 1.8.0 (Community Solid Server
+  7.2.0).** pivot 1.9.1 brings CSS 7.3.0, whose hourly expired-entries cleanup
+  hangs and then exits the process, 60 minutes after every start
+  (CommunitySolidServer issue #2297; its fix, PR #2298, was unreleased on
+  2026-11-25). `pivot/` is one program with two uses, the app's own server on
+  :8010 and the standalone on :3000, so both are affected; nothing in
+  `electron-config/servers.cjs` restarts the pod server when it exits.
+- **Testing a pod server update:** a start, sign-in and read/write check is not
+  enough. Run it on a scratch pod with its long timers shortened (replace
+  `global.setInterval` so any interval of 10 minutes or more fires every 15 s,
+  before requiring `pivot/dist/create-app.cjs`), at debug log level, and require
+  a "Finished removing expired entries" for every "Removing expired entries"
+  and a live process after a minute.
+- **Installing:** npm 11.4.0 can stop at the repo root and in `pivot/` with
+  "Cannot read properties of null (reading 'edgesOut')". Write the lockfile with
+  `npx -y npm@12.2.3 install <pkgs> --package-lock-only --ignore-scripts`, then
+  install. An install at the repo root replaces the `sol-components` and
+  `component-interop` links in `node_modules`: remove the links first and
+  re-link after. Electron's package no longer fetches its binary on install:
+  run `node node_modules/electron/install.js`.
+- **mashlib 3.1** builds its own `<solid-panes-header>` (fixed, 54 px) beside
+  `#MainContent` once the page is up. sol-components 3.0.2 fits the SolidOS
+  embed to it (`sol-solidos`: `_header()`, `_fitChrome()`), which is why dk
+  asks for `sol-components ^3.0.2`. mashlib 3 also asks the origin for
+  `/profile/card`, a 404 on a dk pod: a lookup, not a missing file.
+- **Media rooms fill on their first showing** from open-media-player 0.3.7: the
+  tab shell calls `ensureLoaded()` once on a tab change, which can be before the
+  room's module has arrived, so a deferred `<ia-player>` or `<omp-images>` that
+  is already on screen loads itself when it connects.
+  `test/e2e/verify-unified-shell.mjs` checks Music and Images.
+- **music-metadata 13** names the common tags `albumArtist`, `trackNumber`,
+  `discNumber` and `genres`. `test/unit/import-music-tags.test.mjs` builds a
+  tagged file and reads it through `electron-config/import-music.mjs`.
+- **Security alerts:** Dependabot alerts are on for the repository. Before a
+  push run `npm audit` at the root and in `pivot/`, development tools included,
+  and fix what an update can fix; audit again after updating, since an update
+  can add findings. Alert #328 (minimatch) stays open until electron-builder
+  accepts minimatch 11.
+- **Held at an older version:** `electron-reloader` 1.2.3 (2.x needs an
+  ES-module main process; `electron-config/main.cjs` is CommonJS).
