@@ -30,6 +30,14 @@ before(async () => {
 
 after(() => stopServer(proc));
 
+test('the un-gated health marker identifies the router for DK_AUTO_PORTS', async () => {
+  // No token, no cookie — must still answer with the dk marker (this is what
+  // auto-ports.cjs probes with when deciding "reuse existing" vs "foreign").
+  const r = await fetch(`${base}/__/dk/health`);
+  assert.equal(r.status, 200);
+  assert.equal((await r.text()).trim(), 'dk:ok router');
+});
+
 test('serves an engine file when the token is present', async () => {
   const r = await fetch(`${base}/src/dk-shell.js`, { headers: { 'x-dk-token': TOKEN } });
   assert.equal(r.status, 200);
