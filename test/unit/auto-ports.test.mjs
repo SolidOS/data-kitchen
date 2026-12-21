@@ -86,16 +86,48 @@ test('an existing dk server is kept (reuse, marker present)', () => {
   assert.equal(p.shifted.publicPort, false);
 });
 
-test('a FOREIGN occupant is shifted to a free port above it', () => {
+test('a FOREIGN occupant is shifted to a free port above it, distinct from proxy', () => {
   const p = resolvePorts({ publicPort: foreign.port, cssPort: 8010, proxyPort: 8001, auto: true });
   assert.ok(p.publicPort !== foreign.port, `expected shift, got ${p.publicPort}`);
   assert.ok(p.publicPort > foreign.port, 'shift must go to a higher port');
   assert.equal(p.shifted.publicPort, true);
   assert.equal(p.cssPort, 8010);   // css is never auto-shifted (not dk-authored)
+  assert.notEqual(p.publicPort, p.proxyPort);   // services never share a port
 });
 
 test('cssPort is always passed through unchanged', async () => {
   const free = await freeLoopbackPort();
   const p = resolvePorts({ publicPort: foreign.port, cssPort: free, proxyPort: 8001, auto: true });
   assert.equal(p.cssPort, free);
+});
+
+test('collision: a public-port shift moves the PROXY instead of doubling up', async () => {
+  // Reproduces the reported log: foreign on the public port + proxy default =
+  // port right above it. The router shifts onto that next port, so the proxy
+  // must be pushed to a further distinct free port — never the same number.
+  const f = await startOccupant({ body: 'plain', status: 404 });   // foreign squatter
+  try {
+    // Public identity: `f.port` is foreign → shifts. Proxy default: f.port + 1
+    // (free) is exactly where the router lands → proxy must move again.
+    const p = resolvePorts({ publicPort: f.port, cssPort: 8010, proxyPort: f.port + 1, auto: true });
+    assert.equal(p.publicPort, f.port + 1);          // router takes the next free port
+    assert.ok(p.proxyPort !== f.port + 1, `proxy must not share ${f.port + 1}, got ${p.proxyPort}`);
+    assert.ok(p.proxyPort > f.port + 1, 'proxy must move to a further free port');
+    assert.notEqual(p.publicPort, p.proxyPort);
+    assert.equal(p.shifted.publicPort, true);
+    assert.equal(p.shifted.proxyPort, true);
+  } finally { f.child.kill(); }
+});
+
+test('a shifted router/proxy never lands on the reserved css port', async () => {
+  // Reserve css on the exact next free port after the foreign public squatter and
+  // make the proxy default equal to it too — neither service may take it.
+  const f = await startOccupant({ body: 'plain', status: 404 });
+  try {
+    const css = f.port + 1;
+    const p = resolvePorts({ publicPort: f.port, cssPort: css, proxyPort: css, auto: true });
+    assert.notEqual(p.publicPort, css);
+    assert.notEqual(p.proxyPort, css);
+    assert.notEqual(p.publicPort, p.proxyPort);
+  } finally { f.child.kill(); }
 });

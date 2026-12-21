@@ -71,19 +71,25 @@ function classify(port, { execPath = process.execPath, env = process.env, timeou
   return out === 'dk' ? 'dk' : out === 'foreign' ? 'foreign' : 'free';
 }
 
-// If a foreign occupant holds `port`, return the first free port above it;
-// otherwise return `port` unchanged (free → we spawn, dk → we reuse).
-function freeIfForeign(port, opts) {
-  return classify(port, opts) !== 'foreign'
-    ? port
-    : firstFree(port + 1, port + SHIFT_RANGE, opts);
-}
-
-function firstFree(from, to, opts) {
-  for (let p = from; p <= to; p++) {
-    if (classify(p, opts) === 'free') return p;
+// Allocate a single dk port, guaranteeing it is not doubled up with another
+// service of THIS boot (`used`) and not held by a foreign occupant. Returns the
+// chosen port plus whether it differs from what was desired.
+//
+// The `used` set is what prevents the reported collision (router AND proxy on the
+// same port): when a foreign squatter on :8000 shifts the router to :8001, the
+// proxy's default of :8001 is already reserved here, so the proxy moves on to the
+// first free distinct port instead.
+function allocate(desired, used, opts) {
+  for (let p = desired; p <= desired + SHIFT_RANGE; p++) {
+    if (used.has(p)) continue;            // already taken by another dk service this boot
+    if (classify(p, opts) === 'foreign') continue;   // held by a foreign occupant
+    used.add(p);                          // reserve it for this boot
+    return { port: p, shifted: p !== desired };
   }
-  return null;   // nothing free in range — caller keeps the original
+  // Nothing free and distinct in range — keep the desired port (servers.cjs will
+  // surface the mismatch) so we never silently pick something far away.
+  used.add(desired);
+  return { port: desired, shifted: false };
 }
 
 // Resolve the final ports for this boot. No-op unless `auto` (DK_AUTO_PORTS=1),
@@ -92,17 +98,16 @@ function resolvePorts({ publicPort, cssPort, proxyPort, auto = process.env.DK_AU
   if (!auto) {
     return { publicPort, cssPort, proxyPort, shifted: { publicPort: false, cssPort: false, proxyPort: false } };
   }
-  const pub = freeIfForeign(publicPort);
-  const prx = freeIfForeign(proxyPort);
+  // The pivot CSS port is fixed (never auto-shifted) — reserve it up-front so a
+  // shifted router/proxy can't land on it.
+  const used = new Set([cssPort]);
+  const pub = allocate(publicPort, used);
+  const prx = allocate(proxyPort, used);
   return {
-    publicPort: pub == null ? publicPort : pub,   // back to original when scan failed
+    publicPort: pub.port,
     cssPort,
-    proxyPort: prx == null ? proxyPort : prx,
-    shifted: {
-      publicPort: pub != null && pub !== publicPort,
-      cssPort: false,
-      proxyPort: prx != null && prx !== proxyPort,
-    },
+    proxyPort: prx.port,
+    shifted: { publicPort: pub.shifted, cssPort: false, proxyPort: prx.shifted },
   };
 }
 

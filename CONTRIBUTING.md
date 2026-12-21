@@ -120,6 +120,11 @@ fails because the router (and therefore the seed WebID
   (the root `404`) cannot forge it.
 - The pivot CSS port (`:8010`, internal) and the reuse semantics are **unchanged**;
   only the dk-authored router + proxy (which carry the marker) can be shifted.
+- **Collision-safe:** the ports are allocated so the router and proxy never end up
+  on the **same number**. If a foreign squatter on `:8000` shifts the router to
+  `:8001`, the proxy (whose default is `:8001`) is moved on to the next free
+  distinct port instead of doubling up — and neither may land on the reserved CSS
+  port. (This is the `[router] already up on :8001 — reusing` trap from the log.)
 - **Implementation note:** the probe uses `spawnSync`, which blocks the parent event
   loop, so the probed server must run in **its own process** — that is the case in
   production (Electron main listens on none of these ports before spawning; the
