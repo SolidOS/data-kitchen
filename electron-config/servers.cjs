@@ -83,9 +83,18 @@ class Servers {
     if (await portAnswers(PROXY_PORT)) { this.log(`[proxy] already up on :${PROXY_PORT}`); return; }
     // process.execPath is the Electron binary; ELECTRON_RUN_AS_NODE makes it
     // behave as plain node so the proxy script runs without a second runtime.
+    // The proxy child reads DK_PROXY_PORT for its listen address and DK_PUBLIC_PORT
+    // for the origins it allows through the gate. These MUST be the ports config.cjs
+    // resolved (they may have been auto-shifted): otherwise the proxy would bind its
+    // default :8001 — squatting the shifted router port and re-masking it — while the
+    // app's injected proxyPort already points at the resolved number.
     this._spawn('proxy', process.execPath, [path.join(REPO_ROOT, 'proxy', 'index.cjs')], {
       cwd: path.join(REPO_ROOT, 'proxy'),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DK_GATE_TOKEN: getGateToken() },
+      env: {
+        ...process.env, ELECTRON_RUN_AS_NODE: '1', DK_GATE_TOKEN: getGateToken(),
+        DK_PROXY_PORT: String(PROXY_PORT),
+        DK_PUBLIC_PORT: String(PUBLIC_PORT),
+      },
     });
     await waitForPort(PROXY_PORT, { tries: 30 });
   }
