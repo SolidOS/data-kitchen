@@ -114,8 +114,15 @@ function serveShell(req, res) {
 }
 
 const server = http.createServer((req, res) => {
-  if (gate(req, res)) return;
   const pathname = new URL(req.url, 'http://localhost').pathname;
+  // Un-gated health marker used by auto-ports.cjs (DK_AUTO_PORTS=1) to tell
+  // "an existing dk router" (reuse) from "a foreign occupant" (shift off this
+  // port). Static body, nothing leaked.
+  if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/__/dk/health') {
+    res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+    return res.end('dk:ok router');
+  }
+  if (gate(req, res)) return;
   if ((req.method === 'GET' || req.method === 'HEAD') && isEnginePath(pathname)) {
     return serveEngine(req, res, pathname, engineDir);
   }

@@ -13,6 +13,8 @@
   "scripts": {
     "postinstall": "cd pivot && npm install",
     "start": "electron .",
+    "start:alt": "DK_PUBLIC_PORT=8008 DK_CSS_INTERNAL_PORT=8013 DK_PROXY_PORT=8009 electron .",
+    "start:auto": "DK_AUTO_PORTS=1 electron .",
     "start-css": "cd pivot && node run-server.cjs .. 8000",
     "build-pivot-config": "bash pivot/build-compiled-config.sh",
     "start-proxy": "node proxy/index.cjs",

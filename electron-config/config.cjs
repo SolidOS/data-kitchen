@@ -13,6 +13,8 @@
 const path = require('path');
 const fs = require('fs');
 
+const { resolvePorts } = require('./auto-ports.cjs');
+
 const REPO_ROOT = path.join(__dirname, '..');
 
 // Filename (under Electron userData) where "Move my pod" persists the chosen
@@ -105,12 +107,22 @@ function resolvePodRoot() {
 
 // Public origin the app + blessed browsers talk to (the routing front server).
 // Precedence: env var → JSON-LD config (#public/#internal/#proxy ui:portNumber)
-// → built-in default.
-const PUBLIC_PORT = Number(process.env.DK_PUBLIC_PORT) || cfgVal('publicPort') || 8000;
-// Pivot CSS listens here, BEHIND the router; never addressed directly by the app.
-const CSS_INTERNAL_PORT = Number(process.env.DK_CSS_INTERNAL_PORT) || cfgVal('privatePort') || 8010;
-// CORS proxy (unchanged role).
-const PROXY_PORT = Number(process.env.DK_PROXY_PORT) || cfgVal('proxyPort') || 8001;
+// → built-in default. With DK_AUTO_PORTS=1 the public router + proxy ports are
+// then re-resolved against what's actually listening, so a FOREIGN occupant
+// (e.g. another process squatting :8000) can't make us reuse it — we shift to a
+// free port instead. Every downstream value (PUBLIC_ORIGIN, APP_URL, the seed
+// WebID, loadURL) derives from these resolved numbers, so the whole origin
+// cascade stays consistent (see auto-ports.cjs).
+const _ports = resolvePorts({
+  // The explicit env-var override is intentional: it wins, and resolvePorts will
+  // still shift it if something foreign is squatting the chosen value.
+  publicPort: Number(process.env.DK_PUBLIC_PORT) || cfgVal('publicPort') || 8000,
+  cssPort:    Number(process.env.DK_CSS_INTERNAL_PORT) || cfgVal('privatePort') || 8010,
+  proxyPort:  Number(process.env.DK_PROXY_PORT) || cfgVal('proxyPort') || 8001,
+});
+const PUBLIC_PORT = _ports.publicPort;
+const CSS_INTERNAL_PORT = _ports.cssPort;
+const PROXY_PORT = _ports.proxyPort;
 
 module.exports = {
   REPO_ROOT,

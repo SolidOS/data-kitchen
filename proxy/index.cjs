@@ -78,10 +78,16 @@ const CORS = {
 };
 
 const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://localhost:${port}`);
+  // Un-gated health marker used by auto-ports.cjs (DK_AUTO_PORTS=1) —
+  // static body, nothing leaked.
+  if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/__/dk/health') {
+    res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+    return res.end('dk:ok proxy');
+  }
   if (gate(req, res)) return;
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
 
-  const url = new URL(req.url, `http://localhost:${port}`);
   if (url.pathname !== '/proxy') { res.writeHead(404, CORS); return res.end('not found'); }
 
   const uri = url.searchParams.get('uri') || url.searchParams.get('url');

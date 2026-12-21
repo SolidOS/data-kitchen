@@ -8,7 +8,7 @@
 // passthrough case can be exercised, while the SSRF tests below confirm that
 // OTHER internal/metadata targets and non-http schemes are still refused.
 
-import { test, before, after } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -107,4 +107,42 @@ test('missing uri parameter is a 400', async () => {
 test('the proxy is gated: no token → 401', async () => {
   const r = await fetch(`${proxyBase}/proxy?uri=${encodeURIComponent(originBase + '/frameok')}`);
   assert.equal(r.status, 401);
+});
+
+// Regression lock for the auto-ports fix: servers.cjs must propagate the RESOLVED
+// DK_PROXY_PORT *and* DK_PUBLIC_PORT to the proxy child. When the router is
+// auto-shifted off :8000 (a foreign squatter), the app loads from the shifted
+// origin, so the proxy's gate must allow THAT origin. If servers.cjs only passed
+// DK_PROXY_PORT (or neither), the proxy would fall back to appPort=8000 and
+// refuse the app — the exact "works on the default ports, breaks when shifted"
+// hole this PR closes.
+describe('the proxy gate trusts the resolved public port (propagated by servers.cjs)', () => {
+  const appPort = 18101;   // non-default router port the app actually loads from
+  let pr2, base2;
+  before(async () => {
+    const p = await freePort();
+    base2 = `http://127.0.0.1:${p}`;
+    pr2 = startServer(join(root, 'proxy/index.cjs'), {
+      DK_PROXY_PORT: String(p),
+      DK_PUBLIC_PORT: String(appPort),   // what servers.cjs now passes via spawn env
+      DK_GATE_TOKEN: TOKEN,
+      DK_PROXY_ALLOW_HOSTS: '127.0.0.1',
+    });
+    await waitForServer(`${base2}/`, { headers: { 'x-dk-token': TOKEN } });
+  });
+  after(async () => { await stopServer(pr2); });
+
+  test('a request from the RESOLVED app origin passes the gate with NO token', async () => {
+    const r = await fetch(`${base2}/proxy?uri=${encodeURIComponent(originBase + '/feed.xml')}`, {
+      headers: { Origin: `http://localhost:${appPort}` },
+    });
+    assert.equal(r.status, 200);
+  });
+
+  test('a request from the DEFAULT :8000 origin is refused (proves the resolved port was used)', async () => {
+    const r = await fetch(`${base2}/proxy?uri=${encodeURIComponent(originBase + '/feed.xml')}`, {
+      headers: { Origin: 'http://localhost:8000' },
+    });
+    assert.equal(r.status, 401);
+  });
 });
