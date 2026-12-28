@@ -8,7 +8,7 @@ the user.
 ## What dk is
 
 An Electron (45) "pod-in-a-box": it bundles a Solid server (Pivot/CSS, mashlib 3),
-a CORS proxy, and an **RDF-first shell** for Solid & federated apps. v2.1.4, ESM.
+a CORS proxy, and an **RDF-first shell** for Solid & federated apps. v2.4.4, ESM.
 Consolidated from three former repos (electron, old data-kitchen,
 open_media_player). The UI is fully customizable through forms — menus, buttons,
 and plugins are described in RDF, not hard-coded.
@@ -17,8 +17,8 @@ and plugins are described in RDF, not hard-coded.
 
 - **dk** — `/home/jeff/Dropbox/Web/solid/data-kitchen` (also `~/s`, a symlink).
   Remote: `github.com/SolidOS/data-kitchen` (push needs an explicit per-task go).
-- **sc — sol-components** (v3.0.0 on main: single-account uvdsl sign-in, and
-  bundles rdflib 2.4.1, solid-logic 6, solid-ui 5 in `dist/vendor/`, kept current by
+- **sc — sol-components** (v3.0.3 on main; since 3.0.0 single-account uvdsl sign-in, and
+  bundles rdflib 2.4.2, solid-logic 6, solid-ui 5 in `dist/vendor/`, kept current by
   Dependabot + `tests/core/vendor-current.test.js`; v2.9.1 on the `2.x` branch is
   the 2.9.0 code plus DOMPurify 3.4.17 and two security fixes. Git TAGS lag —
   latest is v2.4.3) — `../sol-components`,
@@ -1798,3 +1798,61 @@ the two manifests) before building a release.
   accepts minimatch 11.
 - **Held at an older version:** `electron-reloader` 1.2.3 (2.x needs an
   ES-module main process; `electron-config/main.cjs` is CommonJS).
+
+## Assorted 2026-12-28 facts
+
+- **The desktop app has no browser cache; the phone and ordinary browsers do.**
+  Electron starts with `disable-http-cache` (`electron-config/main.cjs`). The
+  pod server sends `Last-Modified` and `ETag` and no `Cache-Control`, so a
+  caching browser reuses a saved answer for about a tenth of the time since the
+  resource last changed. A fault that depends on a reused answer cannot show in
+  the desktop app or in a phone emulated inside it (issue 96: new files missing
+  from the folder list on Android). Three things keep the phone current:
+  - sc lists a folder with `cache: 'no-cache'` (`core/pod-ops.js`
+    `fetchContainerRaw`), on every platform;
+  - the phone's router sends `cache-control: no-cache` wherever the pod's
+    answer names no rule (`mobile/nodejs-src/router.js`, through the optional
+    fourth argument of `proxyToCss` in `server-core.cjs`; the desktop router
+    passes none);
+  - the Android shell clears the WebView's saved copies before its first load
+    (`mobile/lib/main.dart`, `clearCache()`), which covers copies saved by a
+    build from before the router rule. Settings and sign-ins live in other
+    storage and are kept.
+- **Pod browser rules** (sc `web/sol-pod-ops.js`): Rename and New File refuse a
+  name the folder already holds, file or folder (`_nameInUse`, one fresh
+  folder listing); Upload replaces a file of the same name. Rename deletes the
+  original only after the copy arrived, and for a folder only when every item
+  copied. Create, Upload and Rename report a refusal as `<Action> failed:
+  <status or reason>`.
+- **Where a failure shows** (`plugins/podz/podz.js`): in the pod's panel on the
+  desktop; on a phone, while the item dialog is open, in the pop-up
+  (`_dialogCoversPanel`), because the dialog fills the screen. The pop-up's
+  text is mixed toward `--text` so it passes AA on its tint in both schemes
+  (`podz.css`), and it carries `role="alert"` for a failure, `role="status"`
+  otherwise (`podz-ui.js`). On a phone the pop-up is half the screen wide.
+- **Probes:** `claude/smoke-tests/verify-phone-create-rename-cached.mjs`
+  assembles the shipped tree, serves it on :18620 and drives the real pod
+  browser at phone size in headless Chrome, whose cache is on; it makes its
+  folder three days old, because a fresh folder hides a stale read.
+  `claude/smoke-tests/cdp-verify-phone-create-rename-device.mjs` does the same
+  on the phone itself over the forwarded WebView devtools port, in
+  `dk-pod/public/`, and removes what it made.
+- **`mobile/tool/build-apk.sh` copies its APK over
+  `release/Solid_Data_Kitchen-<version>-android.apk`.** When the version has
+  not changed that is the published file: copy it aside first and put it back.
+  The build takes about 12 minutes.
+- **On-phone checks:** a `localStorage` write followed at once by
+  `am force-stop` is lost; wait about 20 s before stopping. A phone unused
+  for a week shows as `unauthorized` until it is unlocked and Allow is tapped.
+- **Library updates:** in `pivot/`, `npm update <names> --package-lock-only
+  --ignore-scripts` then `npm ci --ignore-scripts` works with npm 11;
+  `npm audit fix` there stops with the `edgesOut` error. At the root,
+  `npm audit fix --package-lock-only` then remove the two links,
+  `npm ci --ignore-scripts`, `node node_modules/electron/install.js`, re-link.
+  In sol-components, `solid-ui` and `pane-registry` name rdflib 2.4.1 exactly,
+  so a newer rdflib installs beside two nested 2.4.1 copies; the bundled
+  `dist/vendor/solid-ui.js` leaves rdflib to the import map, so one copy runs.
+  Dependabot's own lockfile for sol-components drops the optional Comunica
+  tree that `tools/vendor.mjs` needs: land its bumps by hand with npm 11 and
+  named packages.
+
