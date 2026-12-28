@@ -157,8 +157,10 @@ export class SolidFileBrowser {
 
     pod.addEventListener('sol-status', (e) => {
       // Operation feedback from the pod: errors go in its panel (like the no-auth
-      // notice), transient progress/success in the auto-dismissing popup.
-      if ((e.detail.type || '') === 'error') this._panelError(e.detail.message, [pod]);
+      // notice), transient progress/success in the auto-dismissing popup. An
+      // error raised while a phone's item dialog hides the panel goes in the popup.
+      const isError = (e.detail.type || '') === 'error';
+      if (isError && !this._dialogCoversPanel(pod)) this._panelError(e.detail.message, [pod]);
       else this.uiManager.setStatus(e.detail.message, e.detail.type || '');
     });
 
@@ -171,6 +173,12 @@ export class SolidFileBrowser {
   // messages with action buttons, e.g. Undo) still use the popup via setStatus.
   _panelError(message, pods) {
     for (const p of pods) { try { p?.showMessage?.(message, true); } catch (_) { /* pod not ready */ } }
+  }
+
+  // On a phone the pod's item dialog fills the screen, so its panel is out of sight.
+  _dialogCoversPanel(pod) {
+    return !!pod?._modal?.isConnected
+      && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
   }
 
   _clearDragState() {

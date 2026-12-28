@@ -176,8 +176,9 @@ body:has(> .app) {
   min-width: 160px;
   transition: opacity 0.4s ease;
 }
-.app .status-toast.error   { background: var(--error-bg);   border-left-color: var(--error);   color: var(--error); }
-.app .status-toast.success { background: var(--success-bg); border-left-color: var(--success); color: var(--success); }
+/* Text is mixed toward --text so it stays readable on the tint in both schemes. */
+.app .status-toast.error   { background: var(--error-bg);   border-left-color: var(--error);   color: color-mix(in srgb, var(--error) 30%, var(--text) 70%); }
+.app .status-toast.success { background: var(--success-bg); border-left-color: var(--success); color: color-mix(in srgb, var(--success) 30%, var(--text) 70%); }
 .app .status-toast-msg { flex: 1; min-width: 0; }
 .app .status-toast-actions {
   display: inline-flex; gap: 4px; flex-shrink: 0;
