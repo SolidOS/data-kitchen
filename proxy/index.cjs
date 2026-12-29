@@ -7,7 +7,7 @@
 // Started/stopped with the app (see ../electron-config/servers.cjs).
 
 const http = require('node:http');
-const { makeGate } = require('../electron-config/gate.cjs');
+const { makeGate, makeHealth } = require('../electron-config/gate.cjs');
 // SSRF guard shared with the mobile proxy (server-core.cjs). The gate limits WHO
 // may call the proxy; this limits WHAT it may fetch (no loopback/private/metadata,
 // http(s) only), re-checked at every redirect hop. Opt-in DK_PROXY_ALLOW_HOSTS
@@ -69,6 +69,8 @@ const appPort = Number(process.env.DK_PUBLIC_PORT) || 8000;
 const gate = makeGate(process.env.DK_GATE_TOKEN, {
   allowOrigins: [`http://localhost:${appPort}`, `http://127.0.0.1:${appPort}`],
 });
+// Un-gated proof that this is the install's own proxy (see gate.cjs).
+const health = makeHealth(process.env.DK_GATE_TOKEN, 'proxy', port);
 
 // Permissive CORS on every response (replaces the express `cors()` middleware).
 const CORS = {
@@ -78,16 +80,11 @@ const CORS = {
 };
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://localhost:${port}`);
-  // Un-gated health marker used by auto-ports.cjs (DK_AUTO_PORTS=1) —
-  // static body, nothing leaked.
-  if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/__/dk/health') {
-    res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
-    return res.end('dk:ok proxy');
-  }
+  if (health(req, res)) return;
   if (gate(req, res)) return;
   if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
 
+  const url = new URL(req.url, `http://localhost:${port}`);
   if (url.pathname !== '/proxy') { res.writeHead(404, CORS); return res.end('not found'); }
 
   const uri = url.searchParams.get('uri') || url.searchParams.get('url');

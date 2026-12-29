@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readdirSync, readFileSync } from 'node:fs';
 import { freePort, startServer, waitForServer, stopServer } from '../helpers/spawn-server.mjs';
+import { healthProof } from '../../electron-config/gate.cjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TOKEN = 'router-test-token';
@@ -30,12 +31,16 @@ before(async () => {
 
 after(() => stopServer(proc));
 
-test('the un-gated health marker identifies the router for DK_AUTO_PORTS', async () => {
-  // No token, no cookie — must still answer with the dk marker (this is what
-  // auto-ports.cjs probes with when deciding "reuse existing" vs "foreign").
-  const r = await fetch(`${base}/__/dk/health`);
-  assert.equal(r.status, 200);
-  assert.equal((await r.text()).trim(), 'dk:ok router');
+test('the health route answers un-gated, and proves the router holds the token', async () => {
+  // No token, no cookie: this is what the app asks before it trusts the port.
+  const plain = await fetch(`${base}/__/dk/health`);
+  assert.equal(plain.status, 200);
+  assert.equal((await plain.text()).trim(), 'dk:ok router');
+
+  const nonce = 'ab'.repeat(16);
+  const port = Number(new URL(base).port);
+  const proved = await fetch(`${base}/__/dk/health?c=${nonce}`);
+  assert.equal((await proved.text()).trim(), `dk:ok router ${healthProof(TOKEN, 'router', port, nonce)}`);
 });
 
 test('serves an engine file when the token is present', async () => {

@@ -109,13 +109,9 @@ test('the proxy is gated: no token → 401', async () => {
   assert.equal(r.status, 401);
 });
 
-// Regression lock for the auto-ports fix: servers.cjs must propagate the RESOLVED
-// DK_PROXY_PORT *and* DK_PUBLIC_PORT to the proxy child. When the router is
-// auto-shifted off :8000 (a foreign squatter), the app loads from the shifted
-// origin, so the proxy's gate must allow THAT origin. If servers.cjs only passed
-// DK_PROXY_PORT (or neither), the proxy would fall back to appPort=8000 and
-// refuse the app — the exact "works on the default ports, breaks when shifted"
-// hole this PR closes.
+// servers.cjs passes the proxy the ports config.cjs resolved (DK_PROXY_PORT and
+// DK_PUBLIC_PORT). When the app runs on a port other than 8000, the proxy's gate
+// must allow THAT origin; left to its default it would refuse the app.
 describe('the proxy gate trusts the resolved public port (propagated by servers.cjs)', () => {
   const appPort = 18101;   // non-default router port the app actually loads from
   let pr2, base2;

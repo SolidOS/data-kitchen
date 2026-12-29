@@ -13,7 +13,7 @@
 
 const path = require('path');
 const net = require('node:net');
-const { makeGate } = require('../electron-config/gate.cjs');
+const { makeGate, makeHealth } = require('../electron-config/gate.cjs');
 
 // Token gate (see gate.cjs). Set when spawned by the app; absent in standalone
 // dev runs, where makeGate becomes a no-op and the server stays open.
@@ -22,10 +22,12 @@ const gate = makeGate(process.env.DK_GATE_TOKEN);
 // Every request/upgrade must pass the gate before CSS sees it. CSS offers no
 // hook for this, so wrap the server's emit — that catches listeners no matter
 // when CSS attaches them.
-function gateServer(server) {
+function gateServer(server, listenPort) {
+  // Un-gated proof that this is the install's own pod server (see gate.cjs).
+  const health = makeHealth(process.env.DK_GATE_TOKEN, 'css', listenPort);
   const origEmit = server.emit;
   server.emit = function (type, ...args) {
-    if (type === 'request' && gate(args[0], args[1])) return true;
+    if (type === 'request' && (health(args[0], args[1]) || gate(args[0], args[1]))) return true;
     if (type === 'upgrade' && !gate.upgradeOk(args[0])) { args[1].destroy(); return true; }
     return origEmit.call(this, type, ...args);
   };
@@ -37,7 +39,7 @@ function gateServer(server) {
 const origListen = net.Server.prototype.listen;
 net.Server.prototype.listen = function (port, ...rest) {
   if (typeof port === 'number') {
-    gateServer(this);
+    gateServer(this, port);
     return origListen.call(this, port, '127.0.0.1', ...rest);
   }
   return origListen.call(this, port, ...rest);

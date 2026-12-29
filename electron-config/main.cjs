@@ -221,13 +221,16 @@ class DesktopApp {
     // The pod resource is the source of truth: trail userData to it (and seed it
     // if absent) now that CSS is up, BEFORE creating the window so geometry is
     // current.
-    await this.syncConfigFromPod();
+    // Unless another program holds the pod's port: then nothing is read from
+    // it or sent to it, and the window says so (loadApp).
+    const taken = this.servers.portInUse;
+    if (!taken) await this.syncConfigFromPod();
     this.createWindow();
     // Zero-friction durable login for the local pod: mint its client-credential
     // once (idempotent — skipped if already vaulted), so clicking the local
     // issuer logs in headlessly. Best-effort + non-blocking; retries cover the
     // race with the fire-and-forget account seeding in servers.start().
-    this.autoMintLocal();
+    if (!taken) this.autoMintLocal();
     // Startup update check (GitHub Releases) — non-blocking; silent unless a
     // newer release exists, then asks before doing anything (update-check.cjs).
     checkForUpdates(this.baseWindow)
@@ -322,10 +325,30 @@ class DesktopApp {
     // page in the reader overlay instead. (window.open is handled separately
     // by setWindowOpenHandler; same-origin navigation stays in the app.)
     wc.on('will-navigate', (e, url) => {
+      // "Try again" after a port-in-use start: check the ports again first.
+      if (this.servers.portInUse && url === APP_URL) { e.preventDefault(); this.retryStartup(); return; }
       if (isExternalUrl(url)) { e.preventDefault(); this.external.openReader(url); }
     });
 
-    wc.loadURL(APP_URL);
+    this.loadApp();
+  }
+
+  // Load the app, unless another program holds its port: then say so instead.
+  loadApp() {
+    if (this.servers.portInUse) return this.showStartupError();
+    this.appView.webContents.loadURL(APP_URL);
+  }
+
+  // After a port-in-use start: start the servers again and, if the port is
+  // free now, carry on as a normal start would have.
+  async retryStartup() {
+    if (this._retrying) return;
+    this._retrying = true;
+    try {
+      await this.servers.start();
+      if (!this.servers.portInUse) { await this.syncConfigFromPod(); this.autoMintLocal(); }
+      this.loadApp();
+    } finally { this._retrying = false; }
   }
 
   // Replace a blank failed window with a static page saying what failed, what
@@ -334,12 +357,18 @@ class DesktopApp {
   // "Try again" is a plain link back to the app URL.
   showStartupError(failedUrl, reason) {
     const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const taken = this.servers.portInUse;
     const rows = [
-      ['Failed to load', failedUrl],
-      ['Reason', reason],
+      ...(taken ? [] : [['Failed to load', failedUrl], ['Reason', reason]]),
       ['Server startup', this.servers.startupError || 'no error reported'],
       ['Log file', getLogPath() || 'unavailable'],
     ].map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+    const lead = taken
+      ? `Another program is using port ${taken}, which Solid Data Kitchen needs.
+      Quit that program, then choose Try again.`
+      : `The app page did not load. This usually means the bundled pod server
+      failed to start, or another program is already using its port
+      (${PUBLIC_PORT} / ${CSS_INTERNAL_PORT}).`;
     const html = `<!doctype html><html><head><meta charset="utf-8">
       <title>Solid Data Kitchen — startup problem</title>
       <style>
@@ -353,9 +382,7 @@ class DesktopApp {
                   background: #1a5fb4; color: #fff; border-radius: 6px; text-decoration: none; }
       </style></head><body>
       <h1>Solid Data Kitchen could not start its local server</h1>
-      <p>The app page did not load. This usually means the bundled pod server
-      failed to start, or another program is already using its port
-      (${PUBLIC_PORT} / ${CSS_INTERNAL_PORT}).</p>
+      <p>${lead}</p>
       <table>${rows}</table>
       <p>If this keeps happening, please include the log file in a bug report.</p>
       <a class="retry" href="${esc(APP_URL)}">Try again</a>
@@ -371,6 +398,12 @@ class DesktopApp {
   // only, so the token never leaves the machine; the external-views partition
   // is a different session and stays unblessed (its loopback requests are
   // cancelled outright in external-views.cjs).
+  // True for a URL on a local port that another program holds (servers.cjs):
+  // such a request is cancelled, so the gate token never reaches that program.
+  portBlocked(url) {
+    try { return this.servers.blockedPorts.has(Number(new URL(url).port)); } catch (_) { return false; }
+  }
+
   installGateHeader() {
     const token = getGateToken();
     const urls = [];
@@ -394,6 +427,7 @@ class DesktopApp {
       let hostname = '';
       try { hostname = new URL(details.url).hostname; } catch (_) {}
       if (hostname === 'localhost' || hostname === '127.0.0.1') {
+        if (this.portBlocked(details.url)) return callback({ cancel: true });
         details.requestHeaders['x-dk-token'] = token;
       } else if (ompUserAgent && isMediaHost(hostname)) {
         details.requestHeaders['User-Agent'] =
@@ -409,6 +443,7 @@ class DesktopApp {
     // loopback in external-views.cjs).
     const podUrls = [`http://localhost:${PUBLIC_PORT}/*`, `http://127.0.0.1:${PUBLIC_PORT}/*`];
     session.fromPartition('persist:trusted-guest').webRequest.onBeforeSendHeaders({ urls: podUrls }, (details, callback) => {
+      if (this.portBlocked(details.url)) return callback({ cancel: true });
       details.requestHeaders['x-dk-token'] = token;
       callback({ requestHeaders: details.requestHeaders });
     });
@@ -951,7 +986,7 @@ class DesktopApp {
           { label: 'Copy Link Address',    click: () => clipboard.writeText(params.linkURL) },
           { type: 'separator' },
         ] : []),
-        { label: 'Open dk in Browser', click: () => shell.openExternal(`${APP_URL}?dk-bless=${blessNonce(getGateToken())}`) },
+        { label: 'Open dk in Browser', enabled: !this.servers.portInUse, click: () => shell.openExternal(`${APP_URL}?dk-bless=${blessNonce(getGateToken())}`) },
         { type: 'separator' },
         { label: 'Toggle DevTools', click: () => wc.toggleDevTools() },
         { label: 'Inspect Element', click: () => wc.inspectElement(params.x, params.y) },

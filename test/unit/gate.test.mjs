@@ -135,3 +135,48 @@ test('upgradeOk mirrors header/cookie auth for websocket upgrades', () => {
   assert.equal(gate.upgradeOk(makeReq({})), false);
   assert.equal(makeGate('').upgradeOk(makeReq({})), true); // gate off
 });
+
+// ── health proof ──────────────────────────────────────────────────────────────
+// makeHealth answers /__/dk/health un-gated; with a 32-hex nonce it adds an HMAC
+// only a holder of the token can make. health(req,res) returns true when it answered.
+
+const { makeHealth, healthProof } = require('../../electron-config/gate.cjs');
+const NONCE = '0123456789abcdef0123456789abcdef';
+
+test('health: any other path is left alone', () => {
+  const res = makeRes();
+  assert.equal(makeHealth(TOKEN, 'router', 8000)(makeReq({ url: '/index.html' }), res), false);
+  assert.equal(res.ended, false);
+});
+
+test('health: a valid nonce gets the proof for this role and port', () => {
+  const res = makeRes();
+  assert.equal(makeHealth(TOKEN, 'router', 8000)(makeReq({ url: `/__/dk/health?c=${NONCE}` }), res), true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body, `dk:ok router ${healthProof(TOKEN, 'router', 8000, NONCE)}`);
+});
+
+test('health: the proof differs by token, role and port', () => {
+  const p = healthProof(TOKEN, 'router', 8000, NONCE);
+  assert.notEqual(p, healthProof('other-token', 'router', 8000, NONCE));
+  assert.notEqual(p, healthProof(TOKEN, 'proxy', 8000, NONCE));
+  assert.notEqual(p, healthProof(TOKEN, 'router', 8001, NONCE));
+});
+
+test('health: no proof without a token, or for anything but a 32-hex nonce', () => {
+  const body = (token, c) => {
+    const res = makeRes();
+    makeHealth(token, 'router', 8000)(makeReq({ url: `/__/dk/health${c === undefined ? '' : `?c=${c}`}` }), res);
+    return res.body;
+  };
+  assert.equal(body('', NONCE), 'dk:ok router');
+  assert.equal(body(TOKEN), 'dk:ok router');
+  // A bare number is what a bless nonce signs; it must never be signed here.
+  assert.equal(body(TOKEN, String(Date.now())), 'dk:ok router');
+  assert.equal(body(TOKEN, NONCE.toUpperCase()), 'dk:ok router');
+});
+
+test('health: a proof is never a valid bless nonce', () => {
+  const now = Date.now();
+  assert.equal(validBless(TOKEN, `${now}.${healthProof(TOKEN, 'router', 8000, NONCE)}`, now), false);
+});
