@@ -23,7 +23,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { makeGate } = require('../electron-config/gate.cjs');
+const { makeGate, makeHealth } = require('../electron-config/gate.cjs');
 // Engine/pod routing primitives shared with the mobile router (server-core.cjs).
 const { isEnginePath, serveEngine, proxyToCss, forwardUpgrade } = require('../server-core.cjs');
 
@@ -34,6 +34,8 @@ const engineDir = path.resolve(process.env.DK_ENGINE_DIR || path.join(__dirname,
 const gate = makeGate(process.env.DK_GATE_TOKEN, {
   allowOrigins: [`http://localhost:${publicPort}`, `http://127.0.0.1:${publicPort}`],
 });
+// Un-gated proof that this is the install's own router (see gate.cjs).
+const health = makeHealth(process.env.DK_GATE_TOKEN, 'router', publicPort);
 
 // ─── Content-Security-Policy for the APP SHELL only (/ and /index.html) ─────────
 // NOT applied to iframe sub-documents (the SolidOS/mashlib host, the reader
@@ -114,6 +116,7 @@ function serveShell(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  if (health(req, res)) return;
   if (gate(req, res)) return;
   const pathname = new URL(req.url, 'http://localhost').pathname;
   if ((req.method === 'GET' || req.method === 'HEAD') && isEnginePath(pathname)) {

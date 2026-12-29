@@ -45,6 +45,31 @@ function validBless(token, nonce, now = Date.now()) {
   catch { return false; }   // length mismatch etc.
 }
 
+// Each bundled server answers GET /__/dk/health?c=<nonce> un-gated, with a proof
+// that it holds this install's token, so the app can tell its own server from
+// another program on the port. The token is never sent. The "dk-health:" prefix
+// keeps a proof from ever being a valid bless nonce (an HMAC of a bare number).
+const HEALTH_PATH = '/__/dk/health';
+const HEALTH_NONCE = /^[0-9a-f]{32}$/;
+function healthProof(token, role, port, nonce) {
+  return crypto.createHmac('sha256', String(token))
+    .update(`dk-health:${role}:${port}:${nonce}`).digest('hex');
+}
+function makeHealth(token, role, port) {
+  // health(req, res) → true when it answered (caller stops).
+  return function health(req, res) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+    let url;
+    try { url = new URL(req.url, 'http://localhost'); } catch { return false; }
+    if (url.pathname !== HEALTH_PATH) return false;
+    const nonce = url.searchParams.get('c') || '';
+    const proof = token && HEALTH_NONCE.test(nonce) ? ` ${healthProof(token, role, port, nonce)}` : '';
+    res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+    res.end(`dk:ok ${role}${proof}`);
+    return true;
+  };
+}
+
 // Endpoints that are PUBLIC by Solid/OIDC design and must pass the gate
 // un-authenticated, otherwise third-party login is impossible:
 //   - a WebID profile document is publicly dereferenceable (it's the user's
@@ -123,4 +148,4 @@ function makeGate(token, { allowOrigins = [] } = {}) {
   return gate;
 }
 
-module.exports = { makeGate, blessNonce, validBless };
+module.exports = { makeGate, blessNonce, validBless, makeHealth, healthProof, HEALTH_PATH };

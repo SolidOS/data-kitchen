@@ -226,13 +226,16 @@ class DesktopApp {
     // The pod resource is the source of truth: trail userData to it (and seed it
     // if absent) now that CSS is up, BEFORE creating the window so geometry is
     // current.
-    await this.syncConfigFromPod();
+    // Unless another program holds the pod's port: then nothing is read from
+    // it or sent to it, and the window says so (loadApp).
+    const taken = this.servers.portInUse;
+    if (!taken) await this.syncConfigFromPod();
     this.createWindow();
     // Zero-friction durable login for the local pod: mint its client-credential
     // once (idempotent — skipped if already vaulted), so clicking the local
     // issuer logs in headlessly. Best-effort + non-blocking; retries cover the
     // race with the fire-and-forget account seeding in servers.start().
-    this.autoMintLocal();
+    if (!taken) this.autoMintLocal();
     // Startup update check (GitHub Releases) — non-blocking; silent unless a
     // newer release exists, then asks before doing anything (update-check.cjs).
     checkForUpdates(this.baseWindow)
@@ -327,10 +330,31 @@ class DesktopApp {
     // page in the reader overlay instead. (window.open is handled separately
     // by setWindowOpenHandler; same-origin navigation stays in the app.)
     wc.on('will-navigate', (e, url) => {
+      // "Try again" after a port-in-use start: check the ports again first.
+      if (this.servers.portInUse && url === APP_URL) { e.preventDefault(); this.retryStartup(); return; }
       if (isExternalUrl(url)) { e.preventDefault(); this.external.openReader(url); }
     });
 
-    wc.loadURL(APP_URL);
+    this.loadApp();
+  }
+
+  // Load the app, unless another program holds its port: then say so instead.
+  loadApp() {
+    if (this.servers.portInUse) return this.showStartupError();
+    this.appView.webContents.loadURL(APP_URL);
+  }
+
+  // After a port-in-use start: start the servers again and, if the port is
+  // free now, carry on as a normal start would have.
+  async retryStartup() {
+    if (this._retrying) return;
+    this._retrying = true;
+    try {
+      await this.showStarting();
+      await this.servers.start();
+      if (!this.servers.portInUse) { await this.syncConfigFromPod(); this.autoMintLocal(); }
+      this.loadApp();
+    } finally { this._retrying = false; }
   }
 
   // Replace a blank failed window with a static page saying what failed, what
@@ -339,12 +363,18 @@ class DesktopApp {
   // "Try again" is a plain link back to the app URL.
   showStartupError(failedUrl, reason) {
     const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const taken = this.servers.portInUse;
     const rows = [
-      ['Failed to load', failedUrl],
-      ['Reason', reason],
+      ...(taken ? [] : [['Failed to load', failedUrl], ['Reason', reason]]),
       ['Server startup', this.servers.startupError || 'no error reported'],
       ['Log file', getLogPath() || 'unavailable'],
     ].map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+    const lead = taken
+      ? `<p>Another program is using port ${taken}, which Solid Data Kitchen needs.</p>
+      <p>First quit that program, or change the port it uses. Then choose Try again.</p>`
+      : `<p>The app page did not load. This usually means the bundled pod server
+      failed to start, or another program is already using its port
+      (${PUBLIC_PORT} / ${CSS_INTERNAL_PORT}).</p>`;
     const html = `<!doctype html><html><head><meta charset="utf-8">
       <title>Solid Data Kitchen — startup problem</title>
       <style>
@@ -358,9 +388,7 @@ class DesktopApp {
                   background: #1a5fb4; color: #fff; border-radius: 6px; text-decoration: none; }
       </style></head><body>
       <h1>Solid Data Kitchen could not start its local server</h1>
-      <p>The app page did not load. This usually means the bundled pod server
-      failed to start, or another program is already using its port
-      (${PUBLIC_PORT} / ${CSS_INTERNAL_PORT}).</p>
+      ${lead}
       <table>${rows}</table>
       <p>If this keeps happening, please include the log file in a bug report.</p>
       <a class="retry" href="${esc(APP_URL)}">Try again</a>
@@ -368,6 +396,34 @@ class DesktopApp {
     this.appView.webContents
       .loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
       .catch((e) => console.error('[app] error page failed to load:', e.message));
+  }
+
+  // Shown from "Try again" until the app page arrives. Static like the page
+  // above; the spinner is the one pane-loading.html shows.
+  showStarting() {
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+      <title>Starting Solid Data Kitchen</title>
+      <style>
+        body { font: 16px/1.5 system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; color: #222; }
+        h1 { font-size: 1.4rem; }
+        .wait { display: flex; align-items: center; gap: 1rem; }
+        .spinner { flex: none; width: 44px; height: 44px; border-radius: 50%;
+                   border: 4px solid rgba(128, 128, 128, 0.3); border-top-color: #2a7de1;
+                   animation: spin 0.9s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+      </style></head><body>
+      <h1>Starting Solid Data Kitchen</h1>
+      <p class="wait" role="status"><span class="spinner" aria-hidden="true"></span>This can take a minute.</p>
+      </body></html>`;
+    return this.appView.webContents
+      .loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+      .catch((e) => console.error('[app] starting page failed to load:', e.message));
+  }
+
+  // True for a URL on a local port that another program holds (servers.cjs):
+  // such a request is cancelled, so the gate token never reaches that program.
+  portBlocked(url) {
+    try { return this.servers.blockedPorts.has(Number(new URL(url).port)); } catch (_) { return false; }
   }
 
   // The local servers require the per-install gate token (gate.cjs). Inject it
@@ -399,6 +455,7 @@ class DesktopApp {
       let hostname = '';
       try { hostname = new URL(details.url).hostname; } catch (_) {}
       if (hostname === 'localhost' || hostname === '127.0.0.1') {
+        if (this.portBlocked(details.url)) return callback({ cancel: true });
         details.requestHeaders['x-dk-token'] = token;
       } else if (ompUserAgent && isMediaHost(hostname)) {
         details.requestHeaders['User-Agent'] =
@@ -414,6 +471,7 @@ class DesktopApp {
     // loopback in external-views.cjs).
     const podUrls = [`http://localhost:${PUBLIC_PORT}/*`, `http://127.0.0.1:${PUBLIC_PORT}/*`];
     session.fromPartition('persist:trusted-guest').webRequest.onBeforeSendHeaders({ urls: podUrls }, (details, callback) => {
+      if (this.portBlocked(details.url)) return callback({ cancel: true });
       details.requestHeaders['x-dk-token'] = token;
       callback({ requestHeaders: details.requestHeaders });
     });
@@ -956,7 +1014,7 @@ class DesktopApp {
           { label: 'Copy Link Address',    click: () => clipboard.writeText(params.linkURL) },
           { type: 'separator' },
         ] : []),
-        { label: 'Open dk in Browser', click: () => shell.openExternal(`${APP_URL}?dk-bless=${blessNonce(getGateToken())}`) },
+        { label: 'Open dk in Browser', enabled: !this.servers.portInUse, click: () => shell.openExternal(`${APP_URL}?dk-bless=${blessNonce(getGateToken())}`) },
         { type: 'separator' },
         { label: 'Toggle DevTools', click: () => wc.toggleDevTools() },
         { label: 'Inspect Element', click: () => wc.inspectElement(params.x, params.y) },

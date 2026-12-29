@@ -4,8 +4,10 @@
 //   - proxy   (:8001, PROXY_PORT)   — CORS proxy
 // Ports override via DK_PUBLIC_PORT / DK_CSS_INTERNAL_PORT / DK_PROXY_PORT.
 //
-// Each server is only spawned if its port is not already answering — otherwise
-// we reuse what's there (and leave it running on quit, since we didn't start it).
+// Each server is only spawned if nothing answers on its port. A server of this
+// install that is already there is reused (and left running on quit, since we
+// didn't start it). Anything else on the port is another program: we don't use
+// it and don't start, since the app would send it the gate token.
 
 const { spawn } = require('child_process');
 const crypto = require('crypto');
@@ -20,6 +22,7 @@ const {
 const { seedDefinition, seedMediaPlugins } = require('./seed.cjs');
 const { seedPodTemplate, seedRootOwnerMeta } = require('./pod-template.cjs');
 const { seedOwnerAccount } = require('./seed-account.cjs');
+const { whoAnswers } = require('./port-check.cjs');
 
 // Per-install gate secret (see gate.cjs). Created on first launch, kept in
 // userData — outside any pod root — and handed to the spawned servers via env.
@@ -47,11 +50,20 @@ function portAnswers(port) {
   });
 }
 
-function waitForPort(port, { tries = 90, interval = 1000 } = {}) {
+function portTaken(port) {
+  const e = new Error(`port ${port} is in use by another program`);
+  e.portInUse = port;
+  return e;
+}
+
+// Wait until the server we just spawned proves itself on its port.
+function waitForOurs(port, role, { tries = 90, interval = 1000 } = {}) {
   return new Promise((resolve, reject) => {
     let n = 0;
     const tick = async () => {
-      if (await portAnswers(port)) return resolve();
+      const who = await whoAnswers(port, role, getGateToken());
+      if (who === 'ours') return resolve();
+      if (who === 'other') return reject(portTaken(port));
       if (++n >= tries) return reject(new Error(`port ${port} never came up`));
       setTimeout(tick, interval);
     };
@@ -66,6 +78,18 @@ class Servers {
     // Why the hard dependencies (CSS/router) didn't come up, if they didn't —
     // surfaced on the startup-error page (main.cjs showStartupError).
     this.startupError = null;
+    // Ports another program holds. portInUse is the one that stops the app
+    // (router or pod server); blockedPorts also has the proxy's, if taken.
+    this.portInUse = null;
+    this.blockedPorts = new Set();
+  }
+
+  // True when a server of this install already answers on the port; throws
+  // when another program does.
+  async _alreadyUp(port, role) {
+    const who = await whoAnswers(port, role, getGateToken());
+    if (who === 'other') throw portTaken(port);
+    return who === 'ours';
   }
 
   _spawn(label, command, args, opts) {
@@ -80,18 +104,24 @@ class Servers {
   }
 
   async ensureProxy() {
-    if (await portAnswers(PROXY_PORT)) { this.log(`[proxy] already up on :${PROXY_PORT}`); return; }
+    if (await this._alreadyUp(PROXY_PORT, 'proxy')) { this.log(`[proxy] already up on :${PROXY_PORT}`); return; }
     // process.execPath is the Electron binary; ELECTRON_RUN_AS_NODE makes it
     // behave as plain node so the proxy script runs without a second runtime.
+    // The proxy reads its own port and the app's port from env, so pass the ones
+    // config.cjs resolved (a port set on the Settings page is not in process.env).
     this._spawn('proxy', process.execPath, [path.join(REPO_ROOT, 'proxy', 'index.cjs')], {
       cwd: path.join(REPO_ROOT, 'proxy'),
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DK_GATE_TOKEN: getGateToken() },
+      env: {
+        ...process.env, ELECTRON_RUN_AS_NODE: '1', DK_GATE_TOKEN: getGateToken(),
+        DK_PROXY_PORT: String(PROXY_PORT),
+        DK_PUBLIC_PORT: String(PUBLIC_PORT),
+      },
     });
-    await waitForPort(PROXY_PORT, { tries: 30 });
+    await waitForOurs(PROXY_PORT, 'proxy', { tries: 30 });
   }
 
   async ensureCss() {
-    if (await portAnswers(CSS_INTERNAL_PORT)) { this.log(`[css] already up on :${CSS_INTERNAL_PORT} — reusing`); return; }
+    if (await this._alreadyUp(CSS_INTERNAL_PORT, 'css')) { this.log(`[css] already up on :${CSS_INTERNAL_PORT} — reusing`); return; }
     // The server runs out of pivot/ — its own dependency tree, the cwd that
     // customise-me.json's ./node_modules/mashlib paths resolve against, and a
     // PRE-COMPILED config (pivot/dist/create-app.cjs) so startup does no
@@ -109,11 +139,11 @@ class Servers {
       ...process.env, ELECTRON_RUN_AS_NODE: '1',
       DK_GATE_TOKEN: getGateToken(), DK_CSS_BASEURL: `${PUBLIC_ORIGIN}/`,
     } });
-    await waitForPort(CSS_INTERNAL_PORT, { tries: 90 });
+    await waitForOurs(CSS_INTERNAL_PORT, 'css', { tries: 90 });
   }
 
   async ensureRouter() {
-    if (await portAnswers(PUBLIC_PORT)) { this.log(`[router] already up on :${PUBLIC_PORT} — reusing`); return; }
+    if (await this._alreadyUp(PUBLIC_PORT, 'router')) { this.log(`[router] already up on :${PUBLIC_PORT} — reusing`); return; }
     this._spawn('router', process.execPath, [path.join(REPO_ROOT, 'router', 'index.cjs')], {
       cwd: path.join(REPO_ROOT, 'router'),
       env: {
@@ -123,7 +153,7 @@ class Servers {
         DK_ENGINE_DIR: ENGINE_DIR,
       },
     });
-    await waitForPort(PUBLIC_PORT, { tries: 30 });
+    await waitForOurs(PUBLIC_PORT, 'router', { tries: 30 });
   }
 
   // Seed the editable app definition into the pod root if it lives somewhere
@@ -164,14 +194,20 @@ class Servers {
   // so it's best-effort and must not delay opening the window.
   async start() {
     this.startupError = null;
+    this.portInUse = null;
+    this.blockedPorts.clear();
     this.seed();
-    this.ensureProxy().catch((e) => this.log(`[proxy] not started: ${e.message}`));
+    this.ensureProxy().catch((e) => {
+      if (e.portInUse) this.blockedPorts.add(e.portInUse);
+      this.log(`[proxy] not started: ${e.message}`);
+    });
     try {
       await this.ensureCss();
       await this.ensureRouter();
       this.seedAccount();   // best-effort, fire-and-forget once CSS + router are up
     } catch (e) {
       this.startupError = e.message;
+      if (e.portInUse) { this.portInUse = e.portInUse; this.blockedPorts.add(e.portInUse); }
       this.log(`[startup] problem: ${e.message}`);
     }
     this.log('servers ready (or reusing existing)');
