@@ -4,6 +4,9 @@ dist/
 # their own previous artifacts via the files "dist/**" pattern)
 release/
 *.log
+# local override vars loaded at boot (see electron-config/env.cjs); never commit
+.env
+.env.local
 .DS_Store
 
 # rdf2html's editable shell snapshot (scratch; the RDF is the source)

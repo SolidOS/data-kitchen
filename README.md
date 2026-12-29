@@ -75,6 +75,15 @@ as-is. Everything else passes straight through to curl, so all its flags work.
 path); set `DK_BASE=http://localhost:8010` to talk to the CSS pod server
 directly.
 
+## Settings in a `.env` file
+
+At start the app reads a `.env` file in the repository root, if there is one.
+Put in it the `DK_*` variables you would otherwise type on the command line.
+A variable already set in the shell wins over the file.
+
+Copy [`.env.example`](.env.example) to `.env` to begin; `.env` is git-ignored.
+To keep the file somewhere else, name it in `DK_ENV_FILE`.
+
 ## Android (experimental)
 
 An Android port lives in [`mobile/`](mobile/) — a Flutter app that runs the same

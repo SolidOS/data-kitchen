@@ -9,6 +9,11 @@
 // The routing front server (:8000), the CSS "pivot" behind it (:8010), and the
 // CORS proxy (:8001) start with the app and are killed on quit (servers.js).
 
+// Load .env (if present) BEFORE anything reads DK_* so config.cjs resolves the
+// pod root and port origins against the same values. A var already set in the
+// real environment (shell / npm script) always wins over .env — see env.cjs.
+require('./env.cjs').loadDotEnv();
+
 const {
   app, BaseWindow, WebContentsView, BrowserWindow, ipcMain, session, screen, Menu, clipboard, shell, dialog, protocol,
 } = require('electron');
