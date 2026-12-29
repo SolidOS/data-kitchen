@@ -943,6 +943,48 @@ durable `?dk-token=<secret>` in the URL (which leaks into browser history), the 
 hands off `?dk-bless=<ts>.<hmac>` — a stateless, time-limited HMAC of the token
 (`gate.cjs` `blessNonce`/`validBless`); the gate recomputes it from the token it holds.
 
+**The app uses only its own servers (2026-12-29, v2.4.5; PR #94 reworked).**
+Before 2.4.5 `servers.cjs` treated ANY answer on a port as "our server is
+already up" and reused it, so another program on :8000 (or :8010, where the
+router forwards every request, token included) received the gate token and the
+owner sign-in, had its page loaded as the app with the preload bridge, and had
+its answer read as the app's settings (`syncConfigFromPod`). Now:
+- Router, proxy and the pivot wrapper (`pivot/run-server.cjs`) answer
+  `GET /__/dk/health?c=<32 hex>` UN-GATED with `dk:ok <role> <hmac>`
+  (`gate.cjs` `makeHealth`/`healthProof`): an HMAC of
+  `dk-health:<role>:<port>:<nonce>` keyed by the token. The token is never
+  sent. Role and port are in the proof, so a proxy on the router's port, or an
+  answer relayed from a dk server on another port, fails. The `dk-health:`
+  prefix matters: `blessNonce` is an HMAC of a bare number, so the route must
+  never sign a caller-chosen bare number (it only signs 32-hex nonces).
+- `electron-config/port-check.cjs` `whoAnswers(port, role, token)` →
+  `none | ours | other`, asked of BOTH 127.0.0.1 and ::1 (the app says
+  "localhost", which a browser may resolve to ::1; dk's servers bind 127.0.0.1
+  only, so anything on ::1 is another program). `servers.cjs` reuses only
+  `ours`, and after a spawn waits for `ours` (not for "any answer").
+- Another program on the router or pod-server port → `servers.portInUse`:
+  `main.cjs` skips `syncConfigFromPod` and `autoMintLocal`, and `loadApp()`
+  shows the start-up page naming the port instead of loading. "Try again"
+  (`will-navigate` → `retryStartup`) shows `showStarting()` (the
+  pane-loading.html spinner), restarts the servers and then loads.
+- Another program on the proxy port → the app starts without the proxy.
+  Either way the port is in `servers.blockedPorts`, and the session hooks in
+  `installGateHeader` CANCEL any request to a blocked port; "Open dk in
+  Browser" is disabled while `portInUse` is set (its bless nonce would go to
+  that program).
+- Consequence for dev: a server started by hand without the token (e.g.
+  `npm run start-css` on :8000) is `other`, so the app no longer adopts it.
+- NOT taken from the PR: moving to another port automatically. The pod's
+  address and WebID contain the port (`<PUBLIC_ORIGIN>/dk-pod/profile/card#me`),
+  so a moved run is a different pod address and WebID.
+- Tests: `test/integration/port-check.test.mjs` (real router, a 404 program, a
+  copycat, a relay, a non-HTTP program, ::1 only), health cases in
+  `test/unit/gate.test.mjs`. Real app:
+  `xvfb-run -a node claude/smoke-tests/cdp-verify-port-in-use.mjs <scratch-dir>`
+  starts Electron three ways on spare ports 18000/18010/18001 with
+  `--user-data-dir` (honoured by `app.getPath('userData')`) and a scratch
+  `DK_POD_ROOT`, so it opens no window and cannot touch the real profile or pod.
+
 ### More security surface (2026-07 review)
 
 - **App-shell CSP (`router/index.cjs` `serveShell`):** the shell (`/`, `/index.html`)
@@ -1088,7 +1130,15 @@ retired `sol-full`).
 - `npm start` — launch the Electron app.
 - `npm run serve` — static server on :8081 (used by smoke-tests).
 - `npm run watch` / `npm run build` — esbuild `dist/dk.bundle.js`.
-- `npm run start-css` — Pivot server on :8000 for dev.
+- `npm run start-css` — Pivot server on :8000 for dev (browser dev only: since
+  v2.4.5 the Electron app does not adopt a server it cannot verify, see "The app
+  uses only its own servers").
+- **`.env` (v2.4.5, PR #95 reworked):** `electron-config/env.cjs` runs first in
+  `main.cjs` and reads `<repo>/.env` (or `DK_ENV_FILE`) with the runtime's own
+  `process.loadEnvFile` (Electron 45 = Node 24); a variable already set in the
+  shell wins. `.env.example` ships with every line commented out. Ports set on
+  the Settings page are NOT in `process.env`; `servers.cjs` passes the resolved
+  ports to the proxy child explicitly (before 2.4.5 the proxy stayed on 8001).
 - **Packaging desktop apps** (`electron-builder`, output → `release/`): `npm run
   dist` builds the **host** OS's full targets (Linux AppImage/deb/rpm, Win
   nsis+portable, Mac dmg+zip). `npm run dist:cross` builds **all three from Linux,
@@ -1240,8 +1290,8 @@ retired `sol-full`).
   shadow DOM — `claude/smoke-tests/cdp-verify-phone-release-boot.mjs` is the
   reusable release-boot probe (target discovery via
   `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>`).
-- **Stale-server relaunch gotcha:** main reuses servers "already up" on
-  :8000/:8001/:8010. Launching a new instance while a previous one is still
+- **Stale-server relaunch gotcha:** main reuses servers of THIS install that
+  are "already up" on :8000/:8001/:8010. Launching a new instance while a previous one is still
   dying makes the new one reuse servers that vanish moments later, stranding it
   (blank library loads, `Failed to fetch`). After killing an instance, wait
   until `ss -ltn` shows 8000/8001/8010/9222 all free before relaunching; the
