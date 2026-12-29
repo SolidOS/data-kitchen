@@ -181,8 +181,13 @@ class _PodPageState extends State<PodPage> {
           return NavigationDecision.navigate;
         },
         onWebResourceError: (e) => _append('web error: ${e.errorCode} ${e.description}'),
-      ))
-      ..loadRequest(Uri.parse(kFrontendUrl));
+      ));
+    // Saved copies kept by an earlier build would show its pages, so drop them
+    // before the first load. Sign-ins and settings live in other storage.
+    controller
+        .clearCache()
+        .catchError((Object _) {})
+        .whenComplete(() => controller.loadRequest(Uri.parse(kFrontendUrl)));
     setState(() {
       _web = controller;
       _ready = true;

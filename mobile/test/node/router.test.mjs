@@ -55,9 +55,12 @@ before(async () => {
   // A secret OUTSIDE the engine dir, to prove the traversal guard.
   fs.writeFileSync(path.join(engineDir, '..', 'router-secret.txt'), 'TOPSECRET');
 
-  // Fake CSS: echoes the method + path so we can confirm pass-through.
+  // Fake CSS: echoes the method + path so we can confirm pass-through. Like the
+  // real pod it names no cache rule, except on the one path that tests keeping it.
   css = http.createServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/plain', 'x-from': 'css' });
+    const headers = { 'content-type': 'text/plain', 'x-from': 'css' };
+    if (req.url === '/own-rule') headers['cache-control'] = 'no-store';
+    res.writeHead(200, headers);
     res.end(`css:${req.method}:${req.url}`);
   });
   css.listen(0, '127.0.0.1');
@@ -124,6 +127,20 @@ test('reverse-proxies non-engine paths to CSS', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.headers['x-from'], 'css', 'came from the pod upstream');
   assert.equal(r.body, 'css:GET:/profile/card');
+});
+
+test('pod answers tell the WebView to ask again every time', async () => {
+  // The pod names no cache rule, so the WebView would reuse a saved listing or
+  // page for days (issue 96: new files missing from the list).
+  for (const p of ['/', '/dk-pod/public/', '/index.html']) {
+    const r = await get(p);
+    assert.equal(r.headers['cache-control'], 'no-cache', p);
+  }
+});
+
+test('a cache rule the pod names itself is passed on unchanged', async () => {
+  const r = await get('/own-rule');
+  assert.equal(r.headers['cache-control'], 'no-store');
 });
 
 test('proxies the pod root (/) to CSS, not the engine', async () => {

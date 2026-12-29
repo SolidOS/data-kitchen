@@ -23,7 +23,9 @@ function start(publicPort, cssPort, engineDir, log) {
     if ((req.method === 'GET' || req.method === 'HEAD') && isEnginePath(pathname)) {
       return serveEngine(req, res, pathname, engineDir);
     }
-    proxyToCss(req, res, cssPort);
+    // The WebView keeps saved copies and the pod names no cache rule, so it
+    // would reuse them for days: no-cache makes it ask the pod every time.
+    proxyToCss(req, res, cssPort, 'no-cache');
   });
 
   // CSS uses websockets for change notifications; forward upgrades to the pod.

@@ -54,10 +54,16 @@ function serveEngine(req, res, pathname, engineDir) {
 }
 
 // Reverse-proxy a request to the pivot CSS on loopback:cssPort (the pod root).
-function proxyToCss(req, res, cssPort) {
+// defaultCacheControl, when given, is sent wherever the pod's answer names none.
+function proxyToCss(req, res, cssPort, defaultCacheControl) {
   const up = http.request(
     { host: '127.0.0.1', port: cssPort, method: req.method, path: req.url, headers: req.headers },
-    (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); },
+    (r) => {
+      const headers = r.headers;
+      if (defaultCacheControl && !headers['cache-control']) headers['cache-control'] = defaultCacheControl;
+      res.writeHead(r.statusCode, headers);
+      r.pipe(res);
+    },
   );
   up.on('error', (e) => { res.writeHead(502); res.end(`pod server unreachable: ${e.message}`); });
   req.pipe(up);

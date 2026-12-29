@@ -40,6 +40,7 @@ export class UIManager {
     if (!message) { this._hideStatusToast(); return; }
 
     toast.className = `status-toast${cls ? ' ' + cls : ''}`;
+    toast.setAttribute('role', cls === 'error' ? 'alert' : 'status');
     toast.style.opacity = '1';
     toast.style.display = 'flex';
     toast.querySelector('.status-toast-msg').textContent = message;
