@@ -345,6 +345,7 @@ class DesktopApp {
     if (this._retrying) return;
     this._retrying = true;
     try {
+      await this.showStarting();
       await this.servers.start();
       if (!this.servers.portInUse) { await this.syncConfigFromPod(); this.autoMintLocal(); }
       this.loadApp();
@@ -364,11 +365,11 @@ class DesktopApp {
       ['Log file', getLogPath() || 'unavailable'],
     ].map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
     const lead = taken
-      ? `Another program is using port ${taken}, which Solid Data Kitchen needs.
-      Quit that program, then choose Try again.`
-      : `The app page did not load. This usually means the bundled pod server
+      ? `<p>Another program is using port ${taken}, which Solid Data Kitchen needs.</p>
+      <p>First quit that program, or change the port it uses. Then choose Try again.</p>`
+      : `<p>The app page did not load. This usually means the bundled pod server
       failed to start, or another program is already using its port
-      (${PUBLIC_PORT} / ${CSS_INTERNAL_PORT}).`;
+      (${PUBLIC_PORT} / ${CSS_INTERNAL_PORT}).</p>`;
     const html = `<!doctype html><html><head><meta charset="utf-8">
       <title>Solid Data Kitchen — startup problem</title>
       <style>
@@ -382,7 +383,7 @@ class DesktopApp {
                   background: #1a5fb4; color: #fff; border-radius: 6px; text-decoration: none; }
       </style></head><body>
       <h1>Solid Data Kitchen could not start its local server</h1>
-      <p>${lead}</p>
+      ${lead}
       <table>${rows}</table>
       <p>If this keeps happening, please include the log file in a bug report.</p>
       <a class="retry" href="${esc(APP_URL)}">Try again</a>
@@ -392,18 +393,40 @@ class DesktopApp {
       .catch((e) => console.error('[app] error page failed to load:', e.message));
   }
 
-  // The local servers require the per-install gate token (gate.cjs). Inject it
-  // on every default-session request to them, so the app just works — pages in
-  // outside browsers don't have it and get 401. Scoped to the loopback URLs
-  // only, so the token never leaves the machine; the external-views partition
-  // is a different session and stays unblessed (its loopback requests are
-  // cancelled outright in external-views.cjs).
+  // Shown from "Try again" until the app page arrives. Static like the page
+  // above; the spinner is the one pane-loading.html shows.
+  showStarting() {
+    const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+      <title>Starting Solid Data Kitchen</title>
+      <style>
+        body { font: 16px/1.5 system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; color: #222; }
+        h1 { font-size: 1.4rem; }
+        .wait { display: flex; align-items: center; gap: 1rem; }
+        .spinner { flex: none; width: 44px; height: 44px; border-radius: 50%;
+                   border: 4px solid rgba(128, 128, 128, 0.3); border-top-color: #2a7de1;
+                   animation: spin 0.9s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+      </style></head><body>
+      <h1>Starting Solid Data Kitchen</h1>
+      <p class="wait" role="status"><span class="spinner" aria-hidden="true"></span>This can take a minute.</p>
+      </body></html>`;
+    return this.appView.webContents
+      .loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+      .catch((e) => console.error('[app] starting page failed to load:', e.message));
+  }
+
   // True for a URL on a local port that another program holds (servers.cjs):
   // such a request is cancelled, so the gate token never reaches that program.
   portBlocked(url) {
     try { return this.servers.blockedPorts.has(Number(new URL(url).port)); } catch (_) { return false; }
   }
 
+  // The local servers require the per-install gate token (gate.cjs). Inject it
+  // on every default-session request to them, so the app just works — pages in
+  // outside browsers don't have it and get 401. Scoped to the loopback URLs
+  // only, so the token never leaves the machine; the external-views partition
+  // is a different session and stays unblessed (its loopback requests are
+  // cancelled outright in external-views.cjs).
   installGateHeader() {
     const token = getGateToken();
     const urls = [];
